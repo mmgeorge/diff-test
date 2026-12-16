@@ -10,45 +10,66 @@ export type Parcel = {
 
 /** Calculate freight for a specific service speed. */
 export interface FreightStrategy {
+  /** Calculate the freight amount in cents for the request and parcel. */
   quote(request: OrderRequest, parcel: Parcel): number
 }
 
 const baseFreight: Record<Zone, number> = { metro: 550, regional: 850, remote: 1500 }
 
-/** Create the freight strategy for the selected delivery service. */
-export function freightStrategy(service: Service): FreightStrategy {
-  switch (service) {
-    case "economy":
-      return new EconomyFreight()
-    case "priority":
-      return new PriorityFreight()
-  }
-}
+/** Price a configured service with its own weight bands, credits and handling rules. */
+export class FreightTariff implements FreightStrategy {
+  static readonly economy = new FreightTariff("economy", 2500, 125)
+  static readonly priority = new FreightTariff("priority", 2000, 160)
 
-class EconomyFreight implements FreightStrategy {
-  /** Calculate economy freight with a metro waiver for eligible orders. */
+  private readonly service: Service
+  private readonly includedWeight: number
+  private readonly excessRate: number
+
+  /** Configure one carrier tariff using grams and cents per excess band. */
+  private constructor(service: Service, includedWeight: number, excessRate: number) {
+    if (includedWeight <= 0 || excessRate < 0) {
+      throw new Error("A freight tariff needs a positive weight band and a nonnegative rate")
+    }
+    this.service = service
+    this.includedWeight = includedWeight
+    this.excessRate = excessRate
+
+    Object.freeze(this)
+  }
+
+  /** Select the shared tariff for the requested service. */
+  static select(service: Service): FreightStrategy {
+    switch (service) {
+      case "economy":
+        return FreightTariff.economy
+      case "priority":
+        return FreightTariff.priority
+    }
+
+    throw new Error("Unrecognized freight service")
+  }
+
+  /** Apply the carrier's handling and delivery charges to a parcel. */
   quote(request: OrderRequest, parcel: Parcel): number {
     const base = baseFreight[request.zone]
-    const threshold = request.tier === "contract" ? 6500 : 9000
-    const waived = request.zone === "metro" && parcel.merchandise >= threshold ? base : 0
-    return base + handlingCharge(parcel, 2500, 125) - waived
-  }
-}
+    const excess = Math.max(0, parcel.weight - this.includedWeight)
+    const oversize = Math.ceil(excess / 500) * this.excessRate
+    const chilled = parcel.chilledCount > 0 ? 650 : 0
+    const fragile = parcel.fragileCount > 0
+      ? 240 + Math.max(0, parcel.fragileCount - 1) * 75
+      : 0
+    const handling = oversize + chilled + fragile
 
-class PriorityFreight implements FreightStrategy {
-  /** Calculate priority freight with a remote surcharge and contract credit. */
-  quote(request: OrderRequest, parcel: Parcel): number {
-    const base = baseFreight[request.zone]
+    if (this.service === "economy") {
+      const threshold = request.tier === "contract" ? 6500 : 9000
+      const qualifies = request.zone === "metro" && parcel.merchandise >= threshold
+      const waiver = qualifies ? base : 0
+      return base + handling - waiver
+    }
+
     const priority = request.zone === "remote" ? 975 : 725
-    const credit = request.tier === "contract" && parcel.merchandise >= 12_000 ? 300 : 0
-    return base + handlingCharge(parcel, 2000, 160) + priority - credit
+    const eligibleForCredit = request.tier === "contract" && parcel.merchandise >= 12_000
+    const credit = eligibleForCredit ? 300 : 0
+    return base + handling + priority - credit
   }
-}
-
-/** Calculate handling fees and round excess weight up to the next billable band. */
-function handlingCharge(parcel: Parcel, includedWeight: number, excessRate: number): number {
-  const chilled = parcel.chilledCount > 0 ? 650 : 0
-  const fragile = parcel.fragileCount > 0 ? 240 + Math.max(0, parcel.fragileCount - 1) * 75 : 0
-  const oversize = Math.ceil(Math.max(0, parcel.weight - includedWeight) / 500) * excessRate
-  return chilled + fragile + oversize
 }

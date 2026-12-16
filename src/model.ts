@@ -30,13 +30,20 @@ export type OrderRequest = {
   zone: Zone
   service: Service
   coupon: string | null
+  deliverBy: string | null
+  allowSplit: boolean
+  preference: DispatchPreference
   lines: OrderLine[]
 }
+
+/** How to choose between feasible dispatch plans. */
+export type DispatchPreference = "earliest" | "consolidated" | "shortest"
 
 /** A priced order line with its allocated discount in cents. */
 export type QuotedLine = OrderLine & {
   subtotal: number
   discount: number
+  tax: number
 }
 
 /** The financial snapshot retained at checkout. All amounts are in cents. */
@@ -58,9 +65,18 @@ export type Allocation = OrderLine & {
 export type DispatchSlot = {
   warehouse: string
   date: string
+  cutoffHour: number
+  parcelWeight: number
+  chilledUnits: number
   capacity: number
   booked: number
 }
+
+/** Warehouse-level carrier handoff and delivery progress. */
+export type Shipment =
+  | { warehouse: string; state: "waiting" }
+  | { warehouse: string; state: "in_transit"; dispatchedAt: number; trackingNumber: string }
+  | { warehouse: string; state: "delivered"; dispatchedAt: number; deliveredAt: number; trackingNumber: string }
 
 /** The active reservations, deadlines and prices for an order. */
 export type Reservation = {
@@ -69,6 +85,8 @@ export type Reservation = {
   quote: Quote
   allocations: Allocation[]
   slots: DispatchSlot[]
+  promisedDate: string
+  shipments: Shipment[]
   expiresAt: number
 }
 
@@ -76,6 +94,7 @@ export type Reservation = {
 export type Order =
   | (Reservation & { state: "reserved" })
   | (Reservation & { state: "cancelled"; reason: "customer" | "expired" })
+  | (Reservation & { state: "shipping" })
   | (Reservation & { state: "dispatched"; dispatchedAt: number })
   | (Reservation & { state: "delivered"; deliveredAt: number; returns: ReturnReceipt[] })
 
@@ -85,6 +104,9 @@ export type ReturnReason = "unwanted" | "damaged" | "incorrect"
 /** Settled refund for one line. */
 export type ReturnReceipt = OrderLine & {
   reason: ReturnReason
+  merchandise: number
+  tax: number
+  fee: number
   refund: number
 }
 
@@ -97,12 +119,39 @@ export class OrderError extends Error {
     message: string,
   ) {
     super(message)
+    this.name = "OrderError"
     this.code = readonlyCode
     this.status = status
   }
 
   readonly code: string
   readonly status: number
+
+  /** Build the HTTP problem category and include the original rejection details. */
+  problem(): { code: string; message: string; category: string } {
+    let category: string
+    switch (this.status) {
+      case 400:
+        category = "invalid_input"
+        break
+      case 404:
+        category = "missing_resource"
+        break
+      case 409:
+        category = "state_conflict"
+        break
+      case 422:
+        category = "rule_rejected"
+        break
+      default:
+        category = "order_failure"
+    }
+    return {
+      category,
+      code: this.code,
+      message: this.message,
+    }
+  }
 }
 
 /** A lifecycle transition recorded against a specific order. */
@@ -110,5 +159,6 @@ export type OrderEvent = {
   orderId: string
   occurredAt: number
   effect: "reserved" | "expired" | "cancelled" | "dispatched" | "delivered" | "refunded"
+  warehouse?: string
   refund?: number
 }
