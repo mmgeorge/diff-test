@@ -4,7 +4,7 @@ import type { Candidate } from "./dispatch-plan.ts"
 import { CarrierCalendar } from "./calendar.ts"
 import { CarrierRoutes } from "./routing.ts"
 
-const horizonByService = { economy: 9, priority: 6 }
+const horizonByService = { economy: 8, priority: 7 }
 
 /** Own the dispatch windows consulted by the planner and the capacity report. */
 export class DispatchSchedule {
@@ -18,6 +18,10 @@ export class DispatchSchedule {
       if (seen.has(key)) {
         throw new Error(`Duplicate dispatch window ${key}`)
       }
+      const reserve = slot.priorityReserve ?? 0
+      if (reserve < 0 || reserve > slot.capacity) {
+        throw new Error(`Invalid priority allotment for ${key}`)
+      }
       seen.add(key)
       return { ...slot }
     })
@@ -29,7 +33,7 @@ export class DispatchSchedule {
     const lastPickup = CarrierCalendar.advance(today, horizonByService[request.service], null)
     const available: Candidate[] = []
     for (const slot of this.windows) {
-      if (slot.date < today || slot.date > lastPickup || slot.booked >= slot.capacity) {
+      if (slot.date < today || slot.date > lastPickup) {
         continue
       }
       const window = CarrierCalendar.pickup(slot.date, slot.cutoffHour, request.service)
@@ -44,7 +48,16 @@ export class DispatchSchedule {
       if (!route || request.deliverBy && route.arrival > request.deliverBy) {
         continue
       }
-      available.push({ slot, warehouse, route })
+      const hoursUntilCutoff = (window.cutoff - now) / 3_600_000
+      const remaining = slot.capacity - slot.booked
+      const priorityReserve = request.service === "economy" && hoursUntilCutoff > 4
+        ? slot.priorityReserve ?? 0
+        : 0
+      const departures = remaining - priorityReserve
+      if (departures <= 0) {
+        continue
+      }
+      available.push({ slot, warehouse, route, departures })
     }
     return available
   }

@@ -16,6 +16,7 @@ export type Candidate = {
   warehouse: Warehouse
   slot: DispatchSlot
   route: RouteOffer
+  departures: number
 }
 
 /** One resolved line available to the planning strategies. */
@@ -36,8 +37,9 @@ export class DispatchPlanner {
     }
     const eligible = [...candidates].sort((left, right) =>
       left.route.arrival.localeCompare(right.route.arrival)
-      || left.route.mileage - right.route.mileage
       || left.slot.date.localeCompare(right.slot.date)
+      || right.departures - left.departures
+      || left.route.mileage - right.route.mileage
       || left.slot.cutoffHour - right.slot.cutoffHour
       || left.warehouse.id.localeCompare(right.warehouse.id),
     )
@@ -86,8 +88,11 @@ export class DispatchPlanner {
 class WarehouseTopology {
   /** Yield the packings that fit the requested topology and carrier limits. */
   *plans(lines: PickLine[], candidates: Candidate[], allowSplit: boolean): Iterable<PlanCandidate> {
+    const requiredWeight = lines.reduce((total, { line, product }) => total + line.quantity * product.weight, 0)
     for (const [index, primary] of candidates.entries()) {
-      const direct = new ParcelPacking([primary]).pack(lines)
+      const direct = primary.slot.parcelWeight >= requiredWeight
+        ? new ParcelPacking([primary]).pack(lines)
+        : undefined
       if (direct) {
         yield direct
       }
@@ -100,7 +105,6 @@ class WarehouseTopology {
           continue
         }
         const combinedLimit = primary.slot.parcelWeight + secondary.slot.parcelWeight
-        const requiredWeight = lines.reduce((total, { line, product }) => total + line.quantity * product.weight, 0)
         if (requiredWeight > combinedLimit) {
           continue
         }
@@ -208,14 +212,13 @@ class ParcelPacking {
   /** Bound a pick by facility stock and carrier handling allowances. */
   private maxUnits(parcel: Parcel, product: Product, stock: number): number {
     const weightLimit = Math.floor(parcel.weightLeft / product.weight)
-    const supported = Math.min(stock, weightLimit)
-    if (supported <= 0) {
+    if (stock <= 0 || weightLimit <= 0) {
       return 0
     }
     if (product.handling === "chilled") {
-      return Math.min(supported, parcel.chilledLeft)
+      return Math.min(stock, weightLimit, parcel.chilledLeft)
     }
-    return supported
+    return Math.min(stock, weightLimit)
   }
 
   /** Consume capacity or restore it when backing out a tentative pick. */

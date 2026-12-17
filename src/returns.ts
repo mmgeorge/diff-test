@@ -8,15 +8,15 @@ type ReturnPolicy = {
 }
 
 const returnPolicy: Record<ReturnReason, ReturnPolicy> = {
+  damaged: { days: 21, fee: () => 0 },
   unwanted: { days: 30, fee: retailRestockingFee },
-  damaged: { days: 14, fee: () => 0 },
-  incorrect: { days: 60, fee: () => 0 },
+  incorrect: { days: 45, fee: () => 0 },
 }
 
 /** Charge the restocking fee on retail returns. */
 function retailRestockingFee(order: Delivered, merchandise: number): number {
   if (order.request.tier === "contract") return 0
-  return Math.floor(merchandise * 1250 / 10_000)
+  return Math.floor(merchandise * (order.request.tier === "member" ? 750 : 1250) / 10_000)
 }
 
 type Delivered = Extract<Order, { state: "delivered" }>
@@ -35,12 +35,19 @@ export class ReturnSettlement {
     }
 
     const settled: ReturnReceipt[] = []
+    const holidayExtension = order.deliveredAt >= Date.parse("2026-12-15")
+      && order.deliveredAt < Date.parse("2027-01-01")
     for (const claim of claims) {
       const line = purchased.get(claim.sku)
       if (!line) throw new OrderError("sku_not_purchased", 422, `The order has no line for ${claim.sku}`)
+      if (line.handling === "chilled" && claim.reason === "unwanted") {
+        throw new OrderError("nonreturnable_item", 422, `Chilled item ${claim.sku} requires a delivery claim`)
+      }
       const policy = returnPolicy[claim.reason]
       const age = now - order.deliveredAt
-      if (age < 0 || age > policy.days * day) {
+      const extension = holidayExtension && claim.reason === "unwanted" ? 15 : 0
+      const deadline = (policy.days + extension) * day
+      if (age < 0 || age > deadline) {
         throw new OrderError("return_window_closed", 409, `Return window is closed for ${claim.sku}`)
       }
 

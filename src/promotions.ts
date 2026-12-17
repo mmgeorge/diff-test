@@ -65,22 +65,22 @@ export class CampaignFactory {
     return new PromotionBook([
       CampaignFactory.rule({
         code: "WINTER10",
-        minimum: 3500,
+        minimum: 3800,
         eligibility: () => true,
-        message: "WINTER10 requires 3500 cents of merchandise",
-      }, (subtotal) => Math.min(1800, Math.floor(subtotal / 10))),
+        message: "WINTER10 requires 3800 cents of merchandise",
+      }, (subtotal) => Math.min(2100, Math.floor(subtotal / 10))),
+      CampaignFactory.rule({
+        code: "CEDAR7",
+        minimum: 6500,
+        eligibility: (request) => request.zone !== "metro" && request.service === "economy",
+        message: "CEDAR7 requires economy delivery outside the metro zone",
+      }, () => 700),
       CampaignFactory.rule({
         code: "RIDGE5",
-        minimum: 5000,
-        eligibility: (request) => request.zone === "regional",
-        message: "RIDGE5 requires a regional order with 5000 cents of merchandise",
+        minimum: 5500,
+        eligibility: (request) => request.zone === "regional" && request.preference !== "shortest",
+        message: "RIDGE5 requires a regional order that can use the Ridge lane",
       }, () => 500),
-      CampaignFactory.rule({
-        code: "WEEKENDER",
-        minimum: 6000,
-        eligibility: (request) => request.service === "economy" && request.zone !== "remote",
-        message: "WEEKENDER requires an economy order outside the remote zone",
-      }, () => 750),
       CampaignFactory.rule({
         code: "WELCOME",
         minimum: 4000,

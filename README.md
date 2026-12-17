@@ -59,3 +59,23 @@ Send the quote body to `POST /capacity` for a breakdown of remaining departures 
 ## Diff fixture
 
 The baseline includes repeated cutoff records, short response handlers, nested planning loops, classes that implement shared interfaces, and callback closures that capture campaign rules. Comparing a policy revision against the baseline exercises both isolated value changes and longer replacements.
+
+## Holiday capacity revision
+
+Priority allotments protect late-day windows until four hours before cutoff. The capacity report shows departures available to the requested service. Late regional and remote handoffs add a consolidation day, and operations reports group parcels by cutoff pressure with an SKU-level pick list.
+
+Quotes apply the seasonal freight rates and exclude chilled groceries from merchandise tax. Refunds use the tax recorded on each original line. Holiday discretionary returns have a longer window, and chilled products require a delivery claim. Repeating a batch with the same key and equivalent claim quantities replays the original receipts.
+
+## Diff viewing cases
+
+Compare the working tree to the baseline with `git diff`. Using `-U0` helps identify which rows belong to one raw replacement.
+
+| Case | Where to look | Expected correspondence |
+| --- | --- | --- |
+| Equal line counts and shifted counterpart | `src/freight.ts`, priority charge | The old `priority` declaration matches the second new row. `islandTransfer` is an addition |
+| Unequal lines | `src/pricing.ts`, taxable merchandise | The one-row account discount expands to a two-row replacement. The final tax assignment loop also expands |
+| Similar records | `src/fixtures.ts`, late December departures | The dates distinguish changes to otherwise nearly identical records. The December 17 row is removed |
+| Reordered records with a new entry | `src/fixtures.ts`, product catalog | SKUs identify likely counterparts. An ordered matcher may leave moved SKUs unpaired |
+| UTF-8 inline text | `src/routing.ts`, carrier lanes | Reordered rows retain byte-correct spans around `Café Courier` where a pair is chosen |
+| Move and rewrite across pages | `src/operations-report.ts`, ledger and manifest | The ledger changes position. The manifest gains urgency and per-SKU counts |
+| Pure addition | `src/dispatch-risk.ts` | All 50 rows are additions |

@@ -5,6 +5,7 @@ import type { QuoteEngine } from "./pricing.ts"
 import type { ReturnClaim } from "./returns.ts"
 import { CarrierCalendar } from "./calendar.ts"
 import { CarrierBatch, CarrierGateway, CarrierRoutes } from "./routing.ts"
+import type { CarrierHandoff } from "./routing.ts"
 import { FulfillmentYard } from "./warehouse.ts"
 import type { CapacityDay } from "./warehouse.ts"
 
@@ -19,7 +20,7 @@ type Booking = Extract<Order, { state: "reserved" }>
 
 type ActiveOrder = Exclude<Order, { state: "cancelled" | "delivered" }>
 
-const holdByTier = { guest: 20, member: 30, contract: 60 }
+const holdByTier = { guest: 25, member: 40, contract: 75 }
 
 /** Own the lifecycle and idempotency keys of all orders in one yard. */
 export class OrderService {
@@ -88,14 +89,18 @@ export class OrderService {
     using booking = this.yard.reserve(id, request, this.catalog, now)
     return booking.commit((plan) => {
       const hold = holdByTier[request.tier] * 60_000
-      const lastPickup = plan.slots.reduce((latest, slot) => Math.max(latest, Date.parse(slot.date)), now)
+      const finalPickup = plan.slots.reduce((latest, slot) => {
+        const pickup = CarrierCalendar.pickup(slot.date, slot.cutoffHour, request.service)
+        return Math.max(latest, pickup.cutoff)
+      }, now)
       const order: Order = {
         id,
         request,
         quote,
         ...plan,
         shipments: plan.slots.map((slot) => ({ warehouse: slot.warehouse, state: "waiting" })),
-        expiresAt: lastPickup + hold,
+        reservedAt: now,
+        expiresAt: finalPickup + hold,
         state: "reserved",
       }
       const snapshot = this.publish(order, [{ orderId: id, occurredAt: now, effect: "reserved" }])
@@ -138,19 +143,12 @@ export class OrderService {
     if (current.state === "dispatched" || current.state === "delivered") return structuredClone(current)
 
     const waiting = selected.filter((shipment) => shipment.state === "waiting")
-    if (waiting.length === 0) return structuredClone(current)
+    if (waiting.length === 0) {
+      return structuredClone(current)
+    }
 
-    // Validate the entire request before starting carrier work.
-    const handoffs = waiting.map((shipment) => {
-      const slot = current.slots.find((entry) => entry.warehouse === shipment.warehouse)
-      if (!slot) throw new Error(`Missing booked slot for ${shipment.warehouse}`)
-      if (slot.date > CarrierCalendar.dateKey(now)) {
-        throw new OrderError("dispatch_too_early", 409, `${shipment.warehouse} is scheduled for a later date`)
-      }
-      const route = CarrierRoutes.offer(slot, current.request.zone, current.request.service)
-      if (!route) throw new Error(`Missing carrier for ${shipment.warehouse}`)
-      return { orderId: id, warehouse: shipment.warehouse, pickupDate: slot.date, carrier: route.carrier }
-    })
+    const handoffs = this.prepareHandoffs(current, waiting, now)
+
     await using batch = new CarrierBatch(this.carrier, handoffs)
     const approvals = await batch.approvals()
     if (approvals.length !== handoffs.length) throw new Error("Carrier acknowledgement is incomplete")
@@ -161,18 +159,29 @@ export class OrderService {
       throw new OrderError("dispatch_cancelled", 409, "Reservation ended before acknowledgement")
     }
     if (latest.state === "dispatched" || latest.state === "delivered") return structuredClone(latest)
-    const tracking = new Map(approvals.map((entry) => [entry.warehouse, entry.trackingNumber]))
+    const tracking = new Map(approvals.map(({ warehouse, trackingNumber }) => [warehouse, trackingNumber]))
     const events: OrderEvent[] = []
     const shipments = latest.shipments.map((shipment): Shipment => {
       const trackingNumber = tracking.get(shipment.warehouse)
       if (shipment.state !== "waiting" || !trackingNumber) return shipment
-      events.push({ orderId: id, occurredAt: now, effect: "dispatched", warehouse: shipment.warehouse })
+      events.push({
+        orderId: id,
+        occurredAt: now,
+        effect: "dispatched",
+        warehouse: shipment.warehouse,
+        trackingNumber,
+      })
       return { ...shipment, state: "in_transit", dispatchedAt: now, trackingNumber }
     })
-    if (events.length === 0) return structuredClone(latest)
+    if (events.length === 0) {
+      return structuredClone(latest)
+    }
     const order = this.shipmentStatus(latest, shipments)
-    if (order.state === "dispatched") this.yard.finish(id, "consume")
-    return this.publish(order, events)
+    const snapshot = this.publish(order, events)
+    if (order.state === "dispatched") {
+      this.yard.finish(id, "consume")
+    }
+    return snapshot
   }
 
   /** Record delivery for a carrier scan, keeping other warehouses' shipments in flight. */
@@ -193,7 +202,13 @@ export class OrderService {
     const events: OrderEvent[] = []
     const shipments = current.shipments.map((shipment): Shipment => {
       if (!selectedWarehouse.has(shipment.warehouse) || shipment.state !== "in_transit") return shipment
-      events.push({ orderId: id, occurredAt: now, effect: "delivered", warehouse: shipment.warehouse })
+      events.push({
+        orderId: id,
+        occurredAt: now,
+        effect: "delivered",
+        warehouse: shipment.warehouse,
+        trackingNumber: shipment.trackingNumber,
+      })
       return { ...shipment, state: "delivered", deliveredAt: now }
     })
     if (events.length === 0) return structuredClone(current)
@@ -209,6 +224,7 @@ export class OrderService {
       allocations: order.allocations,
       slots: order.slots,
       promisedDate: order.promisedDate,
+      reservedAt: order.reservedAt,
       shipments,
       expiresAt: order.expiresAt,
     }
@@ -283,6 +299,37 @@ export class OrderService {
       return this.cancelReservation(order, now, "expired")
     }
     return order
+  }
+
+  /** Validate all selected pickups before opening futures with the carrier. */
+  private prepareHandoffs(order: ActiveOrder, waiting: Shipment[], now: number): CarrierHandoff[] {
+    if (now < order.reservedAt) {
+      throw new OrderError("dispatch_too_early", 409, "Dispatch cannot precede checkout")
+    }
+
+    const handoffs: CarrierHandoff[] = []
+    const today = CarrierCalendar.dateKey(now)
+    for (const shipment of waiting) {
+      const slot = order.slots.find((entry) => entry.warehouse === shipment.warehouse)
+      if (!slot) {
+        throw new Error(`Missing booked slot for ${shipment.warehouse}`)
+      }
+      if (slot.date > today) {
+        throw new OrderError("dispatch_too_early", 409, `${shipment.warehouse} is scheduled for a later date`)
+      }
+
+      const route = CarrierRoutes.offer(slot, order.request.zone, order.request.service)
+      if (!route) {
+        throw new Error(`Missing carrier for ${shipment.warehouse}`)
+      }
+      handoffs.push({
+        orderId: order.id,
+        warehouse: shipment.warehouse,
+        pickupDate: slot.date,
+        carrier: route.carrier,
+      })
+    }
+    return handoffs
   }
 
   /** Restore an unshipped reservation and publish its cancellation reason. */

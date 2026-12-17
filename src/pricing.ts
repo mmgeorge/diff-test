@@ -5,9 +5,10 @@ import type { PromotionBook } from "./promotions.ts"
 import type { ProductCatalog } from "./catalog.ts"
 import { CentAllocation } from "./quote-allocation.ts"
 
-const tierRate: Record<AccountTier, number> = { guest: 0, member: 700, contract: 1250 }
-const taxRate: Record<Zone, number> = { metro: 825, regional: 675, remote: 400 }
-const parcelWeightByService = { economy: 28_000, priority: 20_000 }
+const tierRate: Record<AccountTier, number> = { guest: 0, member: 800, contract: 1350 }
+const taxRate: Record<Zone, number> = { metro: 825, regional: 700, remote: 425 }
+const parcelWeightByService = { economy: 30_000, priority: 22_000 }
+const holidayAccountThreshold = 9000
 
 type ParcelTotals = { weight: number; fragileCount: number; chilledCount: number }
 
@@ -51,23 +52,38 @@ export class QuoteEngine {
           parcel.fragileCount += line.quantity
           break
       }
-      lines.push({ ...line, subtotal: product.price * line.quantity, discount: 0, tax: 0 })
+      const taxExempt = product.handling === "chilled"
+      const subtotal = product.price * line.quantity
+      lines.push({
+        ...line,
+        subtotal,
+        taxExempt,
+        handling: product.handling,
+        discount: 0,
+        tax: 0,
+      })
     }
 
     const subtotal = lines.reduce((sum, line) => sum + line.subtotal, 0)
-    const accountDiscount = Math.floor(subtotal * tierRate[request.tier] / 10_000)
+    const contractCredit = request.tier === "contract" && subtotal >= holidayAccountThreshold ? 200 : 0
+    const accountDiscount = Math.floor(subtotal * tierRate[request.tier] / 10_000) + contractCredit
     const promoSubtotal = subtotal - accountDiscount
-    const discount = accountDiscount + this.promotions.discount(request, promoSubtotal)
+    const campaignDiscount = this.promotions.discount(request, promoSubtotal)
+    const discount = accountDiscount + campaignDiscount
     const lineDiscount = CentAllocation.apportion(discount, lines.map(({ sku, subtotal }) => ({ sku, weight: subtotal })))
     const netLines = lines.map((line) => {
       line.discount = lineDiscount.get(line.sku) ?? 0
-      return { sku: line.sku, weight: line.subtotal - line.discount }
+      const taxable = line.taxExempt ? 0 : line.subtotal - line.discount
+      return { sku: line.sku, weight: taxable }
     })
 
-    const merchandise = subtotal - discount
-    const tax = Math.round(merchandise * taxRate[request.zone] / 10_000)
+    const taxableMerchandise = netLines.reduce((total, line) => total + line.weight, 0)
+    const tax = Math.round(taxableMerchandise * taxRate[request.zone] / 10_000)
     const lineTax = CentAllocation.apportion(tax, netLines)
-    for (const line of lines) line.tax = lineTax.get(line.sku) ?? 0
+    for (const line of lines) {
+      line.tax = lineTax.get(line.sku) ?? 0
+    }
+    const merchandise = subtotal - discount
 
     const freight = this.freight(request.service).quote(request, { merchandise, ...parcel })
     return { lines, subtotal, discount, freight, tax, total: merchandise + freight + tax }
