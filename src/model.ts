@@ -44,6 +44,8 @@ export type QuotedLine = OrderLine & {
   subtotal: number
   discount: number
   tax: number
+  handling: Handling
+  taxExempt: boolean
 }
 
 /** The financial snapshot retained at checkout. All amounts are in cents. */
@@ -68,6 +70,7 @@ export type DispatchSlot = {
   cutoffHour: number
   parcelWeight: number
   chilledUnits: number
+  priorityReserve?: number
   capacity: number
   booked: number
 }
@@ -86,6 +89,7 @@ export type Reservation = {
   allocations: Allocation[]
   slots: DispatchSlot[]
   promisedDate: string
+  reservedAt: number
   shipments: Shipment[]
   expiresAt: number
 }
@@ -160,5 +164,6 @@ export type OrderEvent = {
   occurredAt: number
   effect: "reserved" | "expired" | "cancelled" | "dispatched" | "delivered" | "refunded"
   warehouse?: string
+  trackingNumber?: string
   refund?: number
 }

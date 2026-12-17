@@ -14,12 +14,12 @@ export interface FreightStrategy {
   quote(request: OrderRequest, parcel: Parcel): number
 }
 
-const baseFreight: Record<Zone, number> = { metro: 550, regional: 850, remote: 1500 }
+const baseFreight: Record<Zone, number> = { metro: 575, regional: 890, remote: 1625 }
 
 /** Price a configured service with its own weight bands, credits and handling rules. */
 export class FreightTariff implements FreightStrategy {
-  static readonly economy = new FreightTariff("economy", 2500, 125)
-  static readonly priority = new FreightTariff("priority", 2000, 160)
+  static readonly economy = new FreightTariff("economy", 3000, 140)
+  static readonly priority = new FreightTariff("priority", 2200, 185)
 
   private readonly service: Service
   private readonly includedWeight: number
@@ -53,23 +53,24 @@ export class FreightTariff implements FreightStrategy {
   quote(request: OrderRequest, parcel: Parcel): number {
     const base = baseFreight[request.zone]
     const excess = Math.max(0, parcel.weight - this.includedWeight)
-    const oversize = Math.ceil(excess / 500) * this.excessRate
-    const chilled = parcel.chilledCount > 0 ? 650 : 0
+    const chilled = parcel.chilledCount > 0 ? 675 + Math.max(0, parcel.chilledCount - 6) * 45 : 0
+    const oversize = Math.ceil(excess / 600) * this.excessRate
     const fragile = parcel.fragileCount > 0
-      ? 240 + Math.max(0, parcel.fragileCount - 1) * 75
+      ? 260 + Math.max(0, parcel.fragileCount - 2) * 90
       : 0
-    const handling = oversize + chilled + fragile
+    const remoteFuel = request.zone === "remote" ? Math.ceil(base * 0.08) : 0
+    const handling = oversize + chilled + fragile + remoteFuel
 
     if (this.service === "economy") {
-      const threshold = request.tier === "contract" ? 6500 : 9000
-      const qualifies = request.zone === "metro" && parcel.merchandise >= threshold
+      const threshold = request.tier === "contract" ? 7000 : 9500
+      const qualifies = request.zone === "metro" && parcel.merchandise >= threshold && parcel.chilledCount === 0
       const waiver = qualifies ? base : 0
       return base + handling - waiver
     }
 
-    const priority = request.zone === "remote" ? 975 : 725
-    const eligibleForCredit = request.tier === "contract" && parcel.merchandise >= 12_000
-    const credit = eligibleForCredit ? 300 : 0
-    return base + handling + priority - credit
+    const islandTransfer = parcel.weight >= 12_000 && request.zone === "remote" ? 250 : 0
+    const priority = request.zone === "remote" ? 1050 : 790
+    const credit = request.tier === "contract" && parcel.merchandise >= 14_000 ? 375 : 0
+    return base + priority + handling + islandTransfer - credit
   }
 }

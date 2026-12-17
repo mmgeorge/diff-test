@@ -12,17 +12,17 @@ export type Lane = {
 
 const lane: ReadonlyMap<string, Partial<Record<Zone, Lane>>> = new Map([
   ["harbor", {
-    remote: { mileage: 330, economyDays: 5, priorityDays: 3, acceptsCold: false, carrier: "Longhaul" },
-    metro: { mileage: 28, economyDays: 1, priorityDays: 1, acceptsCold: false, carrier: "Harbor Courier" },
-    regional: { mileage: 115, economyDays: 3, priorityDays: 2, acceptsCold: false, carrier: "Harbor Courier" },
+    metro: { mileage: 31, economyDays: 1, priorityDays: 1, acceptsCold: false, carrier: "Café Courier" },
+    regional: { mileage: 121, economyDays: 3, priorityDays: 2, acceptsCold: false, carrier: "Café Courier" },
+    remote: { mileage: 342, economyDays: 6, priorityDays: 4, acceptsCold: false, carrier: "Longhaul" },
   }],
   ["ridge", {
     metro: { mileage: 52, economyDays: 2, priorityDays: 1, acceptsCold: true, carrier: "North Cold" },
-    regional: { mileage: 63, economyDays: 2, priorityDays: 1, acceptsCold: true, carrier: "North Cold" },
+    regional: { mileage: 66, economyDays: 3, priorityDays: 2, acceptsCold: true, carrier: "North Cold" },
   }],
   ["cedar", {
     regional: { mileage: 91, economyDays: 2, priorityDays: 2, acceptsCold: false, carrier: "Longhaul" },
-    remote: { mileage: 240, economyDays: 4, priorityDays: 3, acceptsCold: false, carrier: "Longhaul" },
+    remote: { mileage: 235, economyDays: 5, priorityDays: 3, acceptsCold: false, carrier: "Cedar Freight" },
   }],
 ])
 
@@ -46,8 +46,10 @@ export class CarrierRoutes {
     if (!window.open) {
       return undefined
     }
+    const sameDayHandoff = slot.cutoffHour < 17
     const transit = service === "priority" ? route.priorityDays : route.economyDays
-    const arrival = CarrierCalendar.advance(slot.date, transit, service)
+    const consolidationDays = sameDayHandoff || zone === "metro" ? 0 : 1
+    const arrival = CarrierCalendar.advance(slot.date, transit + consolidationDays, service)
     return {
       ...route,
       arrival,
@@ -85,7 +87,8 @@ export class CarrierGateway {
 
     const acceptance = Promise.resolve().then(() => {
       this.sequence += 1
-      const prefix = handoff.carrier.replaceAll(/[^a-z]/gi, "").slice(0, 4).toUpperCase()
+      const normalized = handoff.carrier.normalize("NFD").replaceAll(/\p{M}/gu, "")
+      const prefix = normalized.replaceAll(/[^a-z]/gi, "").slice(0, 4).toUpperCase()
       const receipt = {
         warehouse: handoff.warehouse,
         trackingNumber: `${prefix}-${handoff.pickupDate.replaceAll("-", "")}-${this.sequence}`,
@@ -122,7 +125,19 @@ export class CarrierBatch implements AsyncDisposable {
     if (this.state !== "open") {
       throw new Error("Carrier approvals can only be collected once")
     }
-    const approvals = await Promise.all(this.pending)
+    const responses = await Promise.allSettled(this.pending)
+    const approvals: CarrierAcceptance[] = []
+    const rejected: unknown[] = []
+    for (const response of responses) {
+      if (response.status === "fulfilled") {
+        approvals.push(response.value)
+      } else {
+        rejected.push(response.reason)
+      }
+    }
+    if (rejected.length > 0) {
+      throw new AggregateError(rejected, "One or more carriers declined the handoff")
+    }
     if (this.state !== "open") {
       throw new Error("Carrier batch closed before approval")
     }

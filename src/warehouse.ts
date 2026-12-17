@@ -48,6 +48,20 @@ export class WarehouseHold implements Disposable {
     }
   }
 
+  /** Restore the booking resources once if checkout leaves without publishing. */
+  [Symbol.dispose](): void {
+    if (this.state !== "open") {
+      return
+    }
+
+    const rollback = this.rollback
+    this.state = "released"
+    this.rollback = undefined
+    if (rollback) {
+      rollback()
+    }
+  }
+
   /** Publish a validated hold and transfer its ownership to the order. */
   commit<Result>(publish: (plan: DispatchPlan) => Result): Result {
     if (this.state !== "open") {
@@ -71,20 +85,6 @@ export class WarehouseHold implements Disposable {
     this.state = "committed"
     this.rollback = undefined
     return result
-  }
-
-  /** Restore the booking resources once if checkout leaves without publishing. */
-  [Symbol.dispose](): void {
-    if (this.state !== "open") {
-      return
-    }
-
-    const rollback = this.rollback
-    this.state = "released"
-    this.rollback = undefined
-    if (rollback) {
-      rollback()
-    }
   }
 }
 
@@ -130,7 +130,7 @@ export class FulfillmentYard {
   capacity(request: OrderRequest, catalog: ProductCatalog, now: number): CapacityDay[] {
     const lines = DispatchPlanner.pickLines(request, catalog)
     const schedule = new Map<string, Map<string, FacilityCapacity>>()
-    for (const { warehouse, slot, route } of this.schedule.candidates(this.warehouse, request, now)) {
+    for (const { warehouse, slot, route, departures } of this.schedule.candidates(this.warehouse, request, now)) {
       const supportedSkus: string[] = []
       for (const { line, product } of lines) {
         const fitsWeight = line.quantity * product.weight <= slot.parcelWeight
@@ -141,7 +141,6 @@ export class FulfillmentYard {
       }
       if (supportedSkus.length === 0) continue
 
-      const departures = slot.capacity - slot.booked
       const facilities = schedule.get(slot.date) ?? new Map<string, FacilityCapacity>()
       const facility: FacilityCapacity = facilities.get(warehouse.id) ?? {
         warehouse: warehouse.id,
